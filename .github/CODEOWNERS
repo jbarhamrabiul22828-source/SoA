@@ -1,0 +1,5 @@
+# Each service has one owning team; contracts need sign-off from all of them
+/services/order-service/         @jbarhamrabiul22828-source
+/services/payment-service/       @jbarhamrabiul22828-source
+/services/notification-service/  @jbarhamrabiul22828-source
+/contracts/                      @jbarhamrabiul22828-source
