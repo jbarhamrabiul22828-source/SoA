@@ -6,7 +6,7 @@ RabbitMQ until it comes back. This is the fix for the March incident.
 import logging
 from contextlib import asynccontextmanager
 
-from fastapi import FastAPI, Response
+from fastapi import FastAPI, Query, Response
 from sqlalchemy import select, text
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
@@ -15,7 +15,7 @@ from .config import Settings
 from .logging_setup import setup_logging
 from .messaging import EventBus
 from .models import Base, Notification
-from .templates import build_notification
+from .templates import build_notification, mask_email
 
 log = logging.getLogger("notification")
 
@@ -41,7 +41,7 @@ def create_app(settings: Settings | None = None, bus=None, engine_kwargs: dict |
                 log.info("duplicate event ignored", extra={"event_id": event["event_id"]})
                 return
         # A real system would call an email provider here
-        log.info(f"email sent to {note['recipient']} (simulated)",
+        log.info(f"email sent to {mask_email(note['recipient'])} (simulated)",
                  extra={"order_id": note["order_id"], "event_type": event["event_type"]})
 
     @asynccontextmanager
@@ -60,13 +60,12 @@ def create_app(settings: Settings | None = None, bus=None, engine_kwargs: dict |
     app.state.handle_order_event = handle_order_event
 
     @app.get("/notifications")
-    async def list_notifications(order_id: str | None = None):
-        query = select(Notification).order_by(Notification.id)
-        if order_id:
-            query = query.where(Notification.order_id == order_id)
+    async def list_notifications(order_id: str = Query(min_length=8, max_length=36)):
+        # Internal support endpoint: one order at a time, and the address is masked
+        query = select(Notification).where(Notification.order_id == order_id).order_by(Notification.id)
         async with sessions() as session:
             rows = (await session.scalars(query)).all()
-        return [{"order_id": n.order_id, "kind": n.kind, "recipient": n.recipient,
+        return [{"order_id": n.order_id, "kind": n.kind, "recipient": mask_email(n.recipient),
                  "message": n.message, "created_at": n.created_at.isoformat()} for n in rows]
 
     @app.get("/health/live")

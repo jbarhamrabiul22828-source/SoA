@@ -8,7 +8,7 @@ from sqlalchemy.pool import StaticPool
 
 from app.config import Settings
 from app.main import create_app
-from app.templates import build_notification
+from app.templates import build_notification, mask_email
 from tests.fakes import FakeBus
 
 CONTRACTS = Path(__file__).resolve().parents[3] / "contracts"
@@ -44,3 +44,18 @@ def test_order_placed_event_is_stored_once(client):
     rows = test_client.get("/notifications", params={"order_id": event["data"]["order_id"]}).json()
     assert len(rows) == 1
     assert rows[0]["kind"] == "OrderPlaced"
+    assert rows[0]["recipient"] == "m****@example.com"
+
+
+def test_listing_needs_an_order_id(client):
+    test_client, _ = client
+    assert test_client.get("/notifications").status_code == 422
+
+
+def test_malformed_event_is_rejected():
+    with pytest.raises(ValueError):
+        build_notification({"event_type": "OrderPlaced", "data": {"order_id": "x"}})
+
+
+def test_mask_email():
+    assert mask_email("maria.borg@example.com") == "m****@example.com"
