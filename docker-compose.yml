@@ -36,6 +36,8 @@ services:
 
   order-service:
     build: ./services/order-service
+    # CI sets this to the image it built once, so the same image is tested and promoted
+    image: ${ORDER_SERVICE_IMAGE:-maltashop/order-service:local}
     environment:
       <<: *service-env
       SERVICE_NAME: order-service
