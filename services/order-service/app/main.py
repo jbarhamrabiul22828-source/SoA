@@ -15,6 +15,7 @@ from sqlalchemy import select, text
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
+from .catalogue import price_of
 from .config import Settings
 from .domain import (
     CANCELLED,
@@ -36,13 +37,18 @@ log = logging.getLogger("order")
 class LineIn(BaseModel):
     sku: str = Field(min_length=1, max_length=40)
     quantity: int
-    unit_price_cents: int
 
 
 class OrderIn(BaseModel):
-    customer_id: str = Field(min_length=1, max_length=64)
     customer_email: str = Field(min_length=3, max_length=255)
     items: list[LineIn]
+
+
+# The API gateway validates the customer's token and passes the verified ID in this header.
+# The service never takes the customer ID from the request body.
+CUSTOMER_HEADER = "X-Customer-ID"
+PAYMENT_RESULTS = {"payment.authorised": ("PaymentAuthorised", CONFIRMED),
+                   "payment.failed": ("PaymentFailed", CANCELLED)}
 
 
 def to_dict(order: Order) -> dict:
@@ -56,6 +62,15 @@ def to_dict(order: Order) -> dict:
     }
 
 
+def repeated_request(existing: Order, customer_id: str, response: Response) -> dict:
+    """A retry with a known Idempotency-Key gets the original order back, not a new one."""
+    if existing.customer_id != customer_id:
+        raise HTTPException(status_code=409, detail="Idempotency-Key already used")
+    response.status_code = 200
+    log.info("repeated request, returning existing order", extra={"order_id": existing.id})
+    return to_dict(existing)
+
+
 def create_app(settings: Settings | None = None, bus=None, engine_kwargs: dict | None = None,
                start_consumers: bool = True) -> FastAPI:
     settings = settings or Settings()
@@ -66,6 +81,10 @@ def create_app(settings: Settings | None = None, bus=None, engine_kwargs: dict |
 
     async def handle_payment_result(routing_key: str, event: dict) -> None:
         """Second half of the saga: confirm the order, or cancel it (compensating action)."""
+        expected_type, new_status = PAYMENT_RESULTS[routing_key]
+        if event.get("event_type") != expected_type:
+            # Reject (goes to the dead-letter queue) rather than guess what the event means
+            raise ValueError(f"{routing_key} carried unexpected event type {event.get('event_type')}")
         order_id = event["data"]["order_id"]
         async with sessions() as session, session.begin():
             # Idempotent consumer: the event ID is stored in the same transaction as the change
@@ -78,7 +97,6 @@ def create_app(settings: Settings | None = None, bus=None, engine_kwargs: dict |
             if order is None:
                 log.warning("payment result for unknown order", extra={"order_id": order_id})
                 return
-            new_status = CONFIRMED if event["event_type"] == "PaymentAuthorised" else CANCELLED
             if not can_move(order.status, new_status):
                 log.warning(f"order already {order.status}, ignoring {event['event_type']}",
                             extra={"order_id": order_id})
@@ -135,8 +153,12 @@ def create_app(settings: Settings | None = None, bus=None, engine_kwargs: dict |
 
     @app.post("/orders", status_code=201)
     async def place_order(body: OrderIn, response: Response,
-                          idempotency_key: str = Header(alias="Idempotency-Key", min_length=8, max_length=64)):
-        lines = [Line(**item.model_dump()) for item in body.items]
+                          idempotency_key: str = Header(alias="Idempotency-Key", min_length=8, max_length=64),
+                          customer_id: str = Header(alias=CUSTOMER_HEADER, min_length=1, max_length=64)):
+        unknown = [item.sku for item in body.items if price_of(item.sku) is None]
+        if unknown:
+            raise HTTPException(status_code=422, detail=f"unknown product: {', '.join(unknown)}")
+        lines = [Line(item.sku, item.quantity, price_of(item.sku)) for item in body.items]
         try:
             validate_lines(lines)
         except OrderError as err:
@@ -145,15 +167,14 @@ def create_app(settings: Settings | None = None, bus=None, engine_kwargs: dict |
         async with sessions() as session:
             existing = await session.scalar(select(Order).where(Order.idempotency_key == idempotency_key))
             if existing:
-                response.status_code = 200
-                log.info("repeated request, returning existing order", extra={"order_id": existing.id})
-                return to_dict(existing)
+                return repeated_request(existing, customer_id, response)
 
             order = Order(
                 idempotency_key=idempotency_key,
-                customer_id=body.customer_id,
+                customer_id=customer_id,
                 customer_email=body.customer_email,
-                items=[item.model_dump() for item in body.items],
+                items=[{"sku": ln.sku, "quantity": ln.quantity, "unit_price_cents": ln.unit_price_cents}
+                       for ln in lines],
                 total_cents=calculate_total_cents(lines),
                 status=PENDING_PAYMENT,
             )
@@ -164,8 +185,7 @@ def create_app(settings: Settings | None = None, bus=None, engine_kwargs: dict |
                 # Two identical requests arrived at the same moment; the other one won
                 await session.rollback()
                 existing = await session.scalar(select(Order).where(Order.idempotency_key == idempotency_key))
-                response.status_code = 200
-                return to_dict(existing)
+                return repeated_request(existing, customer_id, response)
 
         event = make_event("OrderPlaced", {
             "order_id": order.id,
@@ -182,10 +202,11 @@ def create_app(settings: Settings | None = None, bus=None, engine_kwargs: dict |
         return to_dict(order)
 
     @app.get("/orders/{order_id}")
-    async def get_order(order_id: str):
+    async def get_order(order_id: str, customer_id: str = Header(alias=CUSTOMER_HEADER)):
         async with sessions() as session:
             order = await session.get(Order, order_id)
-        if order is None:
+        # Same answer for "missing" and "not yours", so order IDs cannot be probed
+        if order is None or order.customer_id != customer_id:
             raise HTTPException(status_code=404, detail="order not found")
         return to_dict(order)
 

@@ -22,12 +22,18 @@ def client(bus):
         yield test_client
 
 
-def order_body(price_cents: int = 1999, quantity: int = 2) -> dict:
+CUSTOMER = "cust-1042"
+
+
+def order_body(quantity: int = 2) -> dict:
     return {
-        "customer_id": "cust-1042",
         "customer_email": "maria.borg@example.com",
         "items": [
-            {"sku": "KETTLE-2200", "quantity": quantity, "unit_price_cents": price_cents},
-            {"sku": "USB-C-CABLE", "quantity": 1, "unit_price_cents": 899},
+            {"sku": "KETTLE-2200", "quantity": quantity},
+            {"sku": "USB-C-CABLE", "quantity": 1},
         ],
     }
+
+
+def headers(key: str, customer: str = CUSTOMER, **extra) -> dict:
+    return {"Idempotency-Key": key, "X-Customer-ID": customer, **extra}
