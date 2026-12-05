@@ -1,4 +1,7 @@
 # Starts the whole place-order prototype: docker compose up --build
+# Laptop use only: ports are bound to 127.0.0.1 and the passwords below are development
+# defaults. In production, services are not exposed at all (only the API gateway is) and
+# credentials come from a secret store.
 name: maltashop
 
 x-service-env: &service-env
@@ -13,7 +16,7 @@ services:
       RABBITMQ_DEFAULT_USER: ${RABBITMQ_DEFAULT_USER:-maltashop}
       RABBITMQ_DEFAULT_PASS: ${RABBITMQ_DEFAULT_PASS:-maltashop-dev-password}
     ports:
-      - "15672:15672"   # management UI
+      - "127.0.0.1:15672:15672"   # management UI, local machine only
     healthcheck:
       test: ["CMD", "rabbitmq-diagnostics", "-q", "ping"]
       interval: 10s
@@ -37,13 +40,13 @@ services:
   order-service:
     build: ./services/order-service
     # CI sets this to the image it built once, so the same image is tested and promoted
-    image: ${ORDER_SERVICE_IMAGE:-maltashop/order-service:local}
+    image: ${ORDER_SERVICE_IMAGE:-soa-maltashop-order-service:dev}
     environment:
       <<: *service-env
       SERVICE_NAME: order-service
       DATABASE_URL: postgresql+asyncpg://${POSTGRES_USER:-orders}:${POSTGRES_PASSWORD:-orders-dev-password}@orders-db:5432/${POSTGRES_DB:-orders}
     ports:
-      - "8001:8000"
+      - "127.0.0.1:8001:8000"
     depends_on:
       orders-db:
         condition: service_healthy
@@ -58,7 +61,7 @@ services:
       DATABASE_URL: sqlite+aiosqlite:////data/payments.db
       PAYMENT_DECLINE_ABOVE_CENTS: ${PAYMENT_DECLINE_ABOVE_CENTS:-200000}
     ports:
-      - "8002:8000"
+      - "127.0.0.1:8002:8000"
     volumes:
       - payments-data:/data
     depends_on:
@@ -72,7 +75,7 @@ services:
       SERVICE_NAME: notification-service
       DATABASE_URL: sqlite+aiosqlite:////data/notifications.db
     ports:
-      - "8003:8000"
+      - "127.0.0.1:8003:8000"
     volumes:
       - notifications-data:/data
     depends_on:
