@@ -49,3 +49,10 @@ def test_redelivered_order_is_not_charged_twice(setup):
     client.portal.call(app.state.handle_order_placed, "order.placed", event)
     client.portal.call(app.state.handle_order_placed, "order.placed", event)
     assert len(bus.published) == 1
+
+
+def test_invalid_amount_is_rejected_without_charging(setup):
+    client, app, bus = setup
+    with pytest.raises(ValueError):
+        client.portal.call(app.state.handle_order_placed, "order.placed", example_event(total_cents=-5))
+    assert bus.published == []

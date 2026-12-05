@@ -8,7 +8,8 @@ class FakePaymentProvider:
     def __init__(self, decline_above_cents: int):
         self.decline_above_cents = decline_above_cents
 
-    async def authorise(self, order_id: str, amount_cents: int) -> tuple[bool, str]:
+    async def authorise(self, idempotency_key: str, amount_cents: int) -> tuple[bool, str]:
+        """Real providers accept an idempotency key, so a retried call never charges twice."""
         await asyncio.sleep(0.2)  # network call to the provider
         if amount_cents > self.decline_above_cents:
             return False, "card declined by provider"

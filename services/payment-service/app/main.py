@@ -2,12 +2,14 @@
 
 Emits:  payment.authorised, payment.failed
 Reacts: order.placed
+No card data is stored here: the external provider holds it (keeps MaltaShop out of most PCI DSS scope).
 """
 import logging
 from contextlib import asynccontextmanager
 
-from fastapi import FastAPI, HTTPException, Response
+from fastapi import FastAPI, Response
 from sqlalchemy import text
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
 from .config import Settings
@@ -17,6 +19,9 @@ from .models import Base, Payment
 from .provider import FakePaymentProvider
 
 log = logging.getLogger("payment")
+
+# Sanity limit: anything above EUR 50,000 is treated as a corrupted message
+MAX_AMOUNT_CENTS = 5_000_000
 
 
 def create_app(settings: Settings | None = None, bus=None, engine_kwargs: dict | None = None) -> FastAPI:
@@ -29,24 +34,33 @@ def create_app(settings: Settings | None = None, bus=None, engine_kwargs: dict |
 
     async def handle_order_placed(routing_key: str, event: dict) -> None:
         data = event["data"]
-        order_id = data["order_id"]
+        order_id, amount = data["order_id"], data["total_cents"]
+        if not isinstance(amount, int) or not 0 < amount <= MAX_AMOUNT_CENTS:
+            raise ValueError(f"invalid amount {amount!r}")  # dead-lettered, never charged
         log.info("OrderPlaced received, authorising payment",
                  extra={"order_id": order_id, "event_type": "OrderPlaced", "event_id": event["event_id"]})
 
+        # Step 1: reserve. order_id is the primary key, so only one copy of a redelivered
+        # message can insert the PENDING row. The others stop here, before any charge.
         async with sessions() as session:
-            if await session.get(Payment, order_id):
-                # Redelivered message: the order was already charged, so do not charge again
+            session.add(Payment(order_id=order_id, amount_cents=amount, status="PENDING"))
+            try:
+                await session.commit()
+            except IntegrityError:
                 log.info("payment already handled for this order, skipping", extra={"order_id": order_id})
                 return
 
-            ok, detail = await provider.authorise(order_id, data["total_cents"])
-            session.add(Payment(order_id=order_id, amount_cents=data["total_cents"],
-                                status="AUTHORISED" if ok else "FAILED",
-                                provider_reference=detail if ok else None))
-            await session.commit()
+        # Step 2: charge. order_id doubles as the provider's idempotency key.
+        ok, detail = await provider.authorise(order_id, amount)
+
+        # Step 3: record the outcome and tell the Order service
+        async with sessions() as session, session.begin():
+            payment = await session.get(Payment, order_id)
+            payment.status = "AUTHORISED" if ok else "FAILED"
+            payment.provider_reference = detail if ok else None
 
         if ok:
-            result = make_event("PaymentAuthorised", {"order_id": order_id, "amount_cents": data["total_cents"],
+            result = make_event("PaymentAuthorised", {"order_id": order_id, "amount_cents": amount,
                                                       "provider_reference": detail})
             await bus.publish("payment.authorised", result)
         else:
@@ -68,15 +82,6 @@ def create_app(settings: Settings | None = None, bus=None, engine_kwargs: dict |
 
     app = FastAPI(title="MaltaShop Payment Service", lifespan=lifespan)
     app.state.handle_order_placed = handle_order_placed
-
-    @app.get("/payments/{order_id}")
-    async def get_payment(order_id: str):
-        async with sessions() as session:
-            payment = await session.get(Payment, order_id)
-        if payment is None:
-            raise HTTPException(status_code=404, detail="no payment for this order")
-        return {"order_id": payment.order_id, "status": payment.status,
-                "amount_cents": payment.amount_cents, "provider_reference": payment.provider_reference}
 
     @app.get("/health/live")
     async def live():
