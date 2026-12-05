@@ -1,0 +1,18 @@
+{
+  "event_id": "5b0f3c1e-7d0a-4a51-9d0e-2f4c9a7e6b10",
+  "event_type": "OrderPlaced",
+  "version": 1,
+  "occurred_at": "2026-11-20T10:15:02.114+00:00",
+  "correlation_id": "c0ffee00-1111-4c4c-8a8a-000000000042",
+  "data": {
+    "order_id": "8d6f5e2a-3b1c-4f7e-9a20-6c1d2e3f4a5b",
+    "customer_id": "cust-1042",
+    "customer_email": "maria.borg@example.com",
+    "items": [
+      {"sku": "KETTLE-2200", "quantity": 2, "unit_price_cents": 1999},
+      {"sku": "USB-C-CABLE", "quantity": 1, "unit_price_cents": 899}
+    ],
+    "total_cents": 4897,
+    "currency": "EUR"
+  }
+}
