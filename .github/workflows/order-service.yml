@@ -109,7 +109,7 @@ jobs:
   publish:
     name: Push image to registry
     needs: e2e
-    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     permissions:
       contents: read
