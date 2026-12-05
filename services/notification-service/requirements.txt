@@ -1,5 +1,5 @@
 fastapi==0.115.6
 uvicorn==0.32.1
-sqlalchemy[asyncio]==2.0.36
+sqlalchemy[asyncio]==2.1.9
 aiosqlite==0.20.0
 aio-pika==9.5.3
