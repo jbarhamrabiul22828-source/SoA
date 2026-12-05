@@ -33,7 +33,9 @@ def build_notification(event: dict) -> dict:
     short_id = data["order_id"][:8]
     kind = event["event_type"]
     if kind == "OrderPlaced":
-        message = f"We received order {short_id} ({len(data['items'])} items, {euros(data['total_cents'])})."
+        count = sum(item["quantity"] for item in data["items"])
+        items = "1 item" if count == 1 else f"{count} items"
+        message = f"We received order {short_id} ({items}, {euros(data['total_cents'])})."
     elif kind == "OrderConfirmed":
         message = f"Payment received. Order {short_id} is confirmed and will be packed today."
     else:
