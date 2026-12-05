@@ -1,0 +1,83 @@
+# Starts the whole place-order prototype: docker compose up --build
+name: maltashop
+
+x-service-env: &service-env
+  RABBITMQ_URL: amqp://${RABBITMQ_DEFAULT_USER:-maltashop}:${RABBITMQ_DEFAULT_PASS:-maltashop-dev-password}@rabbitmq:5672/
+  EVENT_EXCHANGE: maltashop.events
+  LOG_LEVEL: ${LOG_LEVEL:-INFO}
+
+services:
+  rabbitmq:
+    image: rabbitmq:3.13-management-alpine
+    environment:
+      RABBITMQ_DEFAULT_USER: ${RABBITMQ_DEFAULT_USER:-maltashop}
+      RABBITMQ_DEFAULT_PASS: ${RABBITMQ_DEFAULT_PASS:-maltashop-dev-password}
+    ports:
+      - "15672:15672"   # management UI
+    healthcheck:
+      test: ["CMD", "rabbitmq-diagnostics", "-q", "ping"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+
+  orders-db:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-orders}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-orders-dev-password}
+      POSTGRES_DB: ${POSTGRES_DB:-orders}
+    volumes:
+      - orders-data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-orders}"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+  order-service:
+    build: ./services/order-service
+    environment:
+      <<: *service-env
+      SERVICE_NAME: order-service
+      DATABASE_URL: postgresql+asyncpg://${POSTGRES_USER:-orders}:${POSTGRES_PASSWORD:-orders-dev-password}@orders-db:5432/${POSTGRES_DB:-orders}
+    ports:
+      - "8001:8000"
+    depends_on:
+      orders-db:
+        condition: service_healthy
+      rabbitmq:
+        condition: service_healthy
+
+  payment-service:
+    build: ./services/payment-service
+    environment:
+      <<: *service-env
+      SERVICE_NAME: payment-service
+      DATABASE_URL: sqlite+aiosqlite:////data/payments.db
+      PAYMENT_DECLINE_ABOVE_CENTS: ${PAYMENT_DECLINE_ABOVE_CENTS:-200000}
+    ports:
+      - "8002:8000"
+    volumes:
+      - payments-data:/data
+    depends_on:
+      rabbitmq:
+        condition: service_healthy
+
+  notification-service:
+    build: ./services/notification-service
+    environment:
+      <<: *service-env
+      SERVICE_NAME: notification-service
+      DATABASE_URL: sqlite+aiosqlite:////data/notifications.db
+    ports:
+      - "8003:8000"
+    volumes:
+      - notifications-data:/data
+    depends_on:
+      rabbitmq:
+        condition: service_healthy
+
+volumes:
+  orders-data:
+  payments-data:
+  notifications-data:
