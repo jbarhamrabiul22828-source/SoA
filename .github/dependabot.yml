@@ -1,0 +1,11 @@
+# Keeps the pinned action SHAs and Python dependencies up to date through pull requests
+version: 2
+updates:
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+  - package-ecosystem: pip
+    directories: ["/services/order-service", "/services/payment-service", "/services/notification-service"]
+    schedule:
+      interval: weekly
